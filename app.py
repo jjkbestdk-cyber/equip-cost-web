@@ -1,5 +1,6 @@
 import os
 import math
+import hmac
 from io import BytesIO
 from datetime import datetime
 
@@ -9,17 +10,54 @@ from openpyxl import load_workbook, Workbook
 from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
 from openpyxl.utils import get_column_letter
 
+
 # =========================
-# 0) 경로 설정
+# 0) 간단 비밀번호 보호 (Streamlit Secrets: APP_PASSWORD)
+# =========================
+def check_password():
+    """
+    Streamlit Cloud > Settings > Secrets 에서
+    APP_PASSWORD = "원하는비밀번호"
+    를 설정해두면, 접속 시 비밀번호 입력을 요구합니다.
+    """
+    if "authenticated" not in st.session_state:
+        st.session_state.authenticated = False
+
+    app_pw = os.environ.get("APP_PASSWORD", "")
+    if not app_pw:
+        st.error("서버에 APP_PASSWORD가 설정되어 있지 않습니다. (Streamlit Secrets 확인 필요)")
+        st.stop()
+
+    if not st.session_state.authenticated:
+        st.title("🔐 접근 비밀번호 입력")
+        pw = st.text_input("비밀번호", type="password")
+
+        col1, col2 = st.columns([1, 4])
+        with col1:
+            ok = st.button("확인", use_container_width=True)
+        with col2:
+            st.caption("※ 이 페이지는 비밀번호 입력 후에만 이용 가능합니다.")
+
+        if ok:
+            if hmac.compare_digest(pw, app_pw):
+                st.session_state.authenticated = True
+                st.rerun()
+            else:
+                st.error("비밀번호가 올바르지 않습니다.")
+
+        st.stop()
+
+
+# =========================
+# 1) 경로 설정
 # =========================
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
-
 MASTER_PATH = os.path.join(DATA_DIR, "materialMstList.xlsx")
 SETS_PATH = os.path.join(DATA_DIR, "장비 예상 투자비 산정 항목분류(수정).xlsx")
 
 # =========================
-# 1) 고정값 (의탁자 추정)
+# 2) 고정값 (의탁자 추정)
 # =========================
 KITCHEN_PYEONG_FIXED = 20.0
 SEATS_PER_PYEONG = 1.95
@@ -27,7 +65,7 @@ TABLES_PER_PYEONG = 0.98
 COST_PER_PYEONG = 384_000  # 원/평
 
 # =========================
-# 2) 키오스크 자재코드 (확정)
+# 3) 키오스크 자재코드 (확정)
 # =========================
 KIOSK_LOW_CODE = "143357"
 KIOSK_HIGH_CODE = "143358"
@@ -36,18 +74,18 @@ TTS_CODE = "141615"
 V3_CODE = "144279"
 
 # =========================
-# 3) 전면간판 (백판 + 채널)
+# 4) 전면간판 (백판 + 채널)
 # =========================
 FRONT_SIGN_CODES = {"143124", "143128"}
 SIGN_BLOCK_KEY = "전면간판 세트구성"
 
 # =========================
-# 4) 컬럼 표준(중요: 비고 맨 오른쪽)
+# 5) 컬럼 표준(중요: 비고 맨 오른쪽)
 # =========================
 STD_COLS = ["투자구분", "관리구분", "자재코드", "품명", "수량", "단가", "금액", "비고"]
 
 # =========================
-# 5) 유틸
+# 6) 유틸
 # =========================
 def file_exists(path: str) -> bool:
     return os.path.exists(path) and os.path.isfile(path)
@@ -95,14 +133,16 @@ def ensure_columns(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 # =========================
-# 6) 마스터 로드 (⭐ 판가금액 기준)
+# 7) 마스터 로드 (⭐ 판가금액 기준)
 # =========================
 @st.cache_data(show_spinner=False)
 def load_master(master_path: str) -> pd.DataFrame:
     df = pd.read_excel(master_path, dtype={"자재코드": "string"})
     df.columns = [str(c).strip() for c in df.columns]
+
     if "자재코드" not in df.columns:
         raise ValueError("마스터 파일에 '자재코드' 컬럼이 없습니다.")
+
     df["자재코드"] = df["자재코드"].astype("string").fillna("").str.strip()
 
     price_col = None
@@ -119,6 +159,7 @@ def load_master(master_path: str) -> pd.DataFrame:
                 break
     if price_col is None:
         raise ValueError("마스터 파일에서 '판가금액'(또는 판가/판매가 유사) 컬럼을 찾지 못했습니다.")
+
     df["_판가금액"] = pd.to_numeric(df[price_col], errors="coerce").fillna(0)
 
     name_col = None
@@ -150,7 +191,7 @@ def master_lookup(master_df: pd.DataFrame, code: str) -> dict:
     }
 
 # =========================
-# 7) 세트정의 로드: '상황별 투자항목' 시트의 ▶ 블록 읽기
+# 8) 세트정의 로드: '상황별 투자항목' 시트의 ▶ 블록 읽기
 # =========================
 @st.cache_data(show_spinner=False)
 def read_sets_blocks(sets_path: str) -> dict:
@@ -207,7 +248,7 @@ def read_sets_blocks(sets_path: str) -> dict:
     return blocks
 
 # =========================
-# 8) STEP3 키오스크 수량 규칙 반영
+# 9) STEP3 키오스크 수량 규칙 반영
 # =========================
 def build_kiosk_items_from_block(block_df: pd.DataFrame, kiosk_count: int) -> pd.DataFrame:
     kiosk_count = max(0, int(kiosk_count))
@@ -234,7 +275,7 @@ def build_kiosk_items_from_block(block_df: pd.DataFrame, kiosk_count: int) -> pd
     return df
 
 # =========================
-# 9) 투자리스트 병합 & 마스터(판가금액) 적용 (관리구분 유지)
+# 10) 투자리스트 병합 & 마스터(판가금액) 적용 (관리구분 유지)
 # =========================
 def merge_items(df_list, master_df: pd.DataFrame) -> pd.DataFrame:
     if not df_list:
@@ -280,16 +321,16 @@ def merge_items(df_list, master_df: pd.DataFrame) -> pd.DataFrame:
               비고=("비고", "first"),
           )
     )
-    agg["금액"] = (agg["수량"] * agg["단가"]).apply(to_money)
 
+    agg["금액"] = (agg["수량"] * agg["단가"]).apply(to_money)
     agg["단가"] = pd.to_numeric(agg["단가"], errors="coerce").fillna(0).astype(int)
     agg["금액"] = pd.to_numeric(agg["금액"], errors="coerce").fillna(0).astype(int)
-    agg = ensure_columns(agg)
 
+    agg = ensure_columns(agg)
     return agg
 
 # =========================
-# 10) 의탁자 추정 (✅ 자산)
+# 11) 의탁자 추정 (✅ 자산)
 # =========================
 def furniture_estimate(area_pyeong: float) -> dict:
     total = max(0.0, float(area_pyeong))
@@ -315,23 +356,26 @@ def make_furniture_row(area_pyeong: float) -> pd.DataFrame:
     return ensure_columns(df)
 
 # =========================
-# 11) 엑셀 생성 - 헤더 요약정보 박스 추가
+# 12) 엑셀 생성 - 헤더 요약정보 박스 추가
 # =========================
 def _excel_styles():
     thin = Side(style="thin", color="D9D9D9")
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
     header_fill = PatternFill("solid", fgColor="F2F2F2")
     section_fill = PatternFill("solid", fgColor="E8F0FE")
-    sum_fill = PatternFill("solid", fgColor="FFF2CC")   # 합계행 강조색
-    info_fill = PatternFill("solid", fgColor="F7F7F7")  # 요약정보 박스
+    sum_fill = PatternFill("solid", fgColor="FFF2CC")    # 합계행 강조색
+    info_fill = PatternFill("solid", fgColor="F7F7F7")   # 요약정보 박스
+
     title_font = Font(bold=True, size=14)
     section_font = Font(bold=True, size=12)
     header_font = Font(bold=True)
     sum_font = Font(bold=True)
     info_key_font = Font(bold=True)
+
     center = Alignment(horizontal="center", vertical="center")
     left = Alignment(horizontal="left", vertical="center")
     right = Alignment(horizontal="right", vertical="center")
+
     return {
         "border": border,
         "header_fill": header_fill,
@@ -358,7 +402,6 @@ def _write_info_box(ws, start_row: int, meta: dict, styles: dict):
         ("키오스크(대)", meta.get("kiosk_count", "")),
     ]
     rows = [keys[0:2], keys[2:4], keys[4:6]]
-
     r = start_row
     for row_pairs in rows:
         ws.merge_cells(start_row=r, start_column=1, end_row=r, end_column=8)
@@ -422,8 +465,8 @@ def _write_table(ws, start_row: int, title: str, df: pd.DataFrame, styles: dict)
             else:
                 cell.alignment = styles["left"]
         r += 1
-    data_end = r - 1
 
+    data_end = r - 1
     if data_end >= header_row:
         ws.auto_filter.ref = f"A{header_row}:{get_column_letter(len(cols))}{data_end}"
 
@@ -454,7 +497,6 @@ def write_invest_workbook_clean(meta: dict, assets_df: pd.DataFrame, supplies_df
         ws["A2"] = f"생성일시: {datetime.now().strftime('%Y-%m-%d %H:%M')}"
         ws["A3"] = title_text
         ws["A3"].font = styles["section_font"]
-
         widths = [14, 10, 12, 60, 8, 14, 14, 26]
         for i, w in enumerate(widths, start=1):
             ws.column_dimensions[get_column_letter(i)].width = w
@@ -535,12 +577,11 @@ def write_cover_workbook_clean(meta: dict, invest_df_all: pd.DataFrame, assets_a
 
     df = ensure_columns(invest_df_all)
     df_asset = df[df["관리구분"] == "자산"].copy()
-
     summary = (
         df_asset.groupby("투자구분", as_index=False)
-                .agg(수량합=("수량", "sum"), 금액합=("금액", "sum"))
-                .sort_values("투자구분")
-                .reset_index(drop=True)
+               .agg(수량합=("수량", "sum"), 금액합=("금액", "sum"))
+               .sort_values("투자구분")
+               .reset_index(drop=True)
     ) if not df_asset.empty else pd.DataFrame(columns=["투자구분", "수량합", "금액합"])
 
     start_row = r + 1
@@ -592,155 +633,167 @@ def write_cover_workbook_clean(meta: dict, invest_df_all: pd.DataFrame, assets_a
     wb.save(bio)
     return bio.getvalue()
 
-# =========================
-# 12) Streamlit UI
-# =========================
-st.set_page_config(page_title="롯데리아 예상 투자비 산정", layout="wide")
-st.title("롯데리아 예상 투자비 산정")
-st.caption("※ F.C 기준")
 
-with st.expander("파일 상태(필수 파일 존재 여부)", expanded=True):
-    ok_master = file_exists(MASTER_PATH)
-    ok_sets = file_exists(SETS_PATH)
-    st.write(f"마스터: {'✅' if ok_master else '❌'} {MASTER_PATH}")
-    st.write(f"세트정의: {'✅' if ok_sets else '❌'} {SETS_PATH}")
-    if not (ok_master and ok_sets):
-        st.error("필수 파일이 누락되었습니다. data 폴더에 파일을 넣어주세요.")
+# =========================
+# 13) Streamlit UI (비밀번호 통과 후 실행)
+# =========================
+def main():
+    st.set_page_config(page_title="롯데리아 예상 투자비 산정", layout="wide")
+    st.title("롯데리아 예상 투자비 산정")
+    st.caption("※ F.C 기준")
+
+    with st.expander("파일 상태(필수 파일 존재 여부)", expanded=True):
+        ok_master = file_exists(MASTER_PATH)
+        ok_sets = file_exists(SETS_PATH)
+        st.write(f"마스터: {'✅' if ok_master else '❌'} {MASTER_PATH}")
+        st.write(f"세트정의: {'✅' if ok_sets else '❌'} {SETS_PATH}")
+        if not (ok_master and ok_sets):
+            st.error("필수 파일이 누락되었습니다. data 폴더에 파일을 넣어주세요.")
+            st.stop()
+
+    try:
+        master_df = load_master(MASTER_PATH)
+        blocks = read_sets_blocks(SETS_PATH)
+    except Exception as e:
+        st.error(f"데이터 로드 오류: {e}")
         st.stop()
 
-try:
-    master_df = load_master(MASTER_PATH)
-    blocks = read_sets_blocks(SETS_PATH)
-except Exception as e:
-    st.error(f"데이터 로드 오류: {e}")
-    st.stop()
+    # 입력
+    c1, c2 = st.columns([2, 1])
+    with c1:
+        store_name = st.text_input("점포명", value="(가칭) 리아 OO점")
+        area_pyeong = st.number_input("총면적(평)", min_value=0.0, value=60.0, step=1.0)
+        exposure_type = st.radio("STEP0 점포 외부 노출 형태", ["단면 점포", "이면 점포"], horizontal=True, index=0)
+    with c2:
+        fuel = st.selectbox("STEP1 연료", ["LNG", "LPG", "전기"], index=0)
+        kitchen = st.selectbox("STEP2 주방형태", ["일자주방", "복식주방(향후개발)"], index=0)
+        kiosk_count = st.number_input("STEP3 키오스크 수량", min_value=0, max_value=20, value=2, step=1)
 
-# 입력
-c1, c2 = st.columns([2, 1])
-with c1:
-    store_name = st.text_input("점포명", value="(가칭) 리아 OO점")
-    area_pyeong = st.number_input("총면적(평)", min_value=0.0, value=60.0, step=1.0)
-    exposure_type = st.radio("STEP0 점포 외부 노출 형태", ["단면 점포", "이면 점포"], horizontal=True, index=0)
-with c2:
-    fuel = st.selectbox("STEP1 연료", ["LNG", "LPG", "전기"], index=0)
-    kitchen = st.selectbox("STEP2 주방형태", ["일자주방", "복식주방(향후개발)"], index=0)
-    kiosk_count = st.number_input("STEP3 키오스크 수량", min_value=0, max_value=20, value=2, step=1)
-
-st.divider()
-
-f = furniture_estimate(area_pyeong)
-m0, m1, m2, m3, m4 = st.columns(5)
-m0.metric("총 면적(평)", f"{area_pyeong:.2f}")
-m1.metric("객장면적(평)", f"{f['dining']:.2f}")
-m2.metric("테이블(조)", f"{f['tables']}")
-m3.metric("의자(석)", f"{f['seats']}")
-m4.metric("의탁자 추정비(원)", fmt_money(f["cost"]))
-
-picked = []
-
-# STEP0: 전면간판
-sign_df = blocks.get(SIGN_BLOCK_KEY)
-if sign_df is None or sign_df.empty:
-    st.warning(f"세트정의에서 ▶ {SIGN_BLOCK_KEY} 블록을 못 찾았습니다.")
-else:
-    picked.append(sign_df)
-
-# STEP1: 연료
-fuel_df = blocks.get(fuel)
-if fuel_df is None or fuel_df.empty:
-    st.warning(f"세트정의에서 ▶ {fuel} 블록을 못 찾았습니다.")
-else:
-    picked.append(fuel_df)
-
-# STEP2: 주방형태
-if not kitchen.startswith("복식"):
-    k_df = blocks.get("일자주방")
-    if k_df is None or k_df.empty:
-        st.warning("세트정의에서 ▶ 일자주방 블록을 못 찾았습니다.")
-    else:
-        picked.append(k_df)
-
-# STEP3: 키오스크
-kiosk_key = "키오스크(희망 수량 선택)"
-k_df = blocks.get(kiosk_key)
-if k_df is None or k_df.empty:
-    st.warning("세트정의에서 ▶ 키오스크(희망 수량 선택) 블록을 못 찾았습니다.")
-else:
-    picked.append(build_kiosk_items_from_block(k_df, kiosk_count))
-
-invest_df_all = merge_items(picked, master_df)
-
-# 단면/이면 전면간판 배수 적용(143124/143128)
-sign_mult = 1 if exposure_type == "단면 점포" else 2
-mask = invest_df_all["자재코드"].isin(FRONT_SIGN_CODES)
-if mask.any():
-    invest_df_all.loc[mask, "수량"] = invest_df_all.loc[mask, "수량"] * sign_mult
-    invest_df_all.loc[mask, "금액"] = invest_df_all.loc[mask, "수량"] * invest_df_all.loc[mask, "단가"]
-
-# 의탁자(자산) 추가
-invest_df_all = pd.concat([invest_df_all, make_furniture_row(area_pyeong)], ignore_index=True)
-invest_df_all = ensure_columns(invest_df_all)
-
-assets_df = ensure_columns(invest_df_all[invest_df_all["관리구분"] == "자산"].copy())
-supplies_df = ensure_columns(invest_df_all[invest_df_all["관리구분"] == "비품"].copy())
-unknown_df = ensure_columns(invest_df_all[~invest_df_all["관리구분"].isin(["자산", "비품"])].copy())
-
-assets_amt = int(assets_df["금액"].sum()) if not assets_df.empty else 0
-supplies_amt = int(supplies_df["금액"].sum()) if not supplies_df.empty else 0
-unknown_amt = int(unknown_df["금액"].sum()) if not unknown_df.empty else 0
-total_amt = assets_amt + supplies_amt + unknown_amt
-
-# ✅ 숫자 표시 오류 해결: format="%,d" -> format="%'d"
-NUM_CFG = {
-    "수량": st.column_config.NumberColumn("수량"),
-    "단가": st.column_config.NumberColumn("단가"),
-    "금액": st.column_config.NumberColumn("금액"),
-}
-
-st.subheader("자산 리스트(F.C)")
-st.dataframe(assets_df, use_container_width=True, hide_index=True, column_config=NUM_CFG)
-st.metric("자산 합계(원)", fmt_money(assets_amt))
-
-st.divider()
-st.subheader("비품 리스트(F.C)")
-st.dataframe(supplies_df, use_container_width=True, hide_index=True, column_config=NUM_CFG)
-st.metric("비품 합계(원)", fmt_money(supplies_amt))
-
-if not unknown_df.empty:
     st.divider()
-    st.subheader("관리구분 미분류(확인 필요)")
-    st.dataframe(unknown_df, use_container_width=True, hide_index=True, column_config=NUM_CFG)
-    st.metric("미분류 합계(원)", fmt_money(unknown_amt))
 
-st.divider()
-st.metric("총 투자비(원) = 자산 + 비품 (+미분류)", fmt_money(total_amt))
+    f = furniture_estimate(area_pyeong)
+    m0, m1, m2, m3, m4 = st.columns(5)
+    m0.metric("총 면적(평)", f"{area_pyeong:.2f}")
+    m1.metric("객장면적(평)", f"{f['dining']:.2f}")
+    m2.metric("테이블(조)", f"{f['tables']}")
+    m3.metric("의자(석)", f"{f['seats']}")
+    m4.metric("의탁자 추정비(원)", fmt_money(f["cost"]))
 
-meta = {
-    "store_name": store_name,
-    "area_pyeong": f"{area_pyeong:.2f}",
-    "exposure_type": exposure_type,
-    "fuel": fuel,
-    "kitchen": kitchen,
-    "kiosk_count": int(kiosk_count),
-}
+    picked = []
 
-st.divider()
-left, right = st.columns(2)
-with left:
-    invest_bytes = write_invest_workbook_clean(meta, assets_df, supplies_df, unknown_df)
-    st.download_button(
-        "📥 투자리스트 엑셀 다운로드(요약정보 포함)",
-        data=invest_bytes,
-        file_name=f"{store_name}_투자리스트_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )
-with right:
-    cover_bytes = write_cover_workbook_clean(meta, invest_df_all, assets_amt, supplies_amt, unknown_amt)
-    st.download_button(
-        "📥 갑지(요약) 엑셀 다운로드(요약정보 포함)",
-        data=cover_bytes,
-        file_name=f"{store_name}_갑지요약_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )
+    # STEP0: 전면간판
+    sign_df = blocks.get(SIGN_BLOCK_KEY)
+    if sign_df is None or sign_df.empty:
+        st.warning(f"세트정의에서 ▶ {SIGN_BLOCK_KEY} 블록을 못 찾았습니다.")
+    else:
+        picked.append(sign_df)
 
-st.success("완료: 다운로드 버튼으로 엑셀 파일(투자리스트/갑지)을 생성할 수 있습니다.")
+    # STEP1: 연료
+    fuel_df = blocks.get(fuel)
+    if fuel_df is None or fuel_df.empty:
+        st.warning(f"세트정의에서 ▶ {fuel} 블록을 못 찾았습니다.")
+    else:
+        picked.append(fuel_df)
+
+    # STEP2: 주방형태
+    if not kitchen.startswith("복식"):
+        k_df = blocks.get("일자주방")
+        if k_df is None or k_df.empty:
+            st.warning("세트정의에서 ▶ 일자주방 블록을 못 찾았습니다.")
+        else:
+            picked.append(k_df)
+
+    # STEP3: 키오스크
+    kiosk_key = "키오스크(희망 수량 선택)"
+    k_df = blocks.get(kiosk_key)
+    if k_df is None or k_df.empty:
+        st.warning("세트정의에서 ▶ 키오스크(희망 수량 선택) 블록을 못 찾았습니다.")
+    else:
+        picked.append(build_kiosk_items_from_block(k_df, kiosk_count))
+
+    invest_df_all = merge_items(picked, master_df)
+
+    # 단면/이면 전면간판 배수 적용(143124/143128)
+    sign_mult = 1 if exposure_type == "단면 점포" else 2
+    mask = invest_df_all["자재코드"].isin(FRONT_SIGN_CODES)
+    if mask.any():
+        invest_df_all.loc[mask, "수량"] = invest_df_all.loc[mask, "수량"] * sign_mult
+        invest_df_all.loc[mask, "금액"] = invest_df_all.loc[mask, "수량"] * invest_df_all.loc[mask, "단가"]
+
+    # 의탁자(자산) 추가
+    invest_df_all = pd.concat([invest_df_all, make_furniture_row(area_pyeong)], ignore_index=True)
+    invest_df_all = ensure_columns(invest_df_all)
+
+    assets_df = ensure_columns(invest_df_all[invest_df_all["관리구분"] == "자산"].copy())
+    supplies_df = ensure_columns(invest_df_all[invest_df_all["관리구분"] == "비품"].copy())
+    unknown_df = ensure_columns(invest_df_all[~invest_df_all["관리구분"].isin(["자산", "비품"])].copy())
+
+    assets_amt = int(assets_df["금액"].sum()) if not assets_df.empty else 0
+    supplies_amt = int(supplies_df["금액"].sum()) if not supplies_df.empty else 0
+    unknown_amt = int(unknown_df["금액"].sum()) if not unknown_df.empty else 0
+    total_amt = assets_amt + supplies_amt + unknown_amt
+
+    # 숫자 표시(컬럼 설정)
+    NUM_CFG = {
+        "수량": st.column_config.NumberColumn("수량"),
+        "단가": st.column_config.NumberColumn("단가"),
+        "금액": st.column_config.NumberColumn("금액"),
+    }
+
+    st.subheader("자산 리스트(F.C)")
+    st.dataframe(assets_df, use_container_width=True, hide_index=True, column_config=NUM_CFG)
+    st.metric("자산 합계(원)", fmt_money(assets_amt))
+
+    st.divider()
+
+    st.subheader("비품 리스트(F.C)")
+    st.dataframe(supplies_df, use_container_width=True, hide_index=True, column_config=NUM_CFG)
+    st.metric("비품 합계(원)", fmt_money(supplies_amt))
+
+    if not unknown_df.empty:
+        st.divider()
+        st.subheader("관리구분 미분류(확인 필요)")
+        st.dataframe(unknown_df, use_container_width=True, hide_index=True, column_config=NUM_CFG)
+        st.metric("미분류 합계(원)", fmt_money(unknown_amt))
+
+    st.divider()
+    st.metric("총 투자비(원) = 자산 + 비품 (+미분류)", fmt_money(total_amt))
+
+    meta = {
+        "store_name": store_name,
+        "area_pyeong": f"{area_pyeong:.2f}",
+        "exposure_type": exposure_type,
+        "fuel": fuel,
+        "kitchen": kitchen,
+        "kiosk_count": int(kiosk_count),
+    }
+
+    st.divider()
+
+    left, right = st.columns(2)
+    with left:
+        invest_bytes = write_invest_workbook_clean(meta, assets_df, supplies_df, unknown_df)
+        st.download_button(
+            "📥 투자리스트 엑셀 다운로드(요약정보 포함)",
+            data=invest_bytes,
+            file_name=f"{store_name}_투자리스트_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+    with right:
+        cover_bytes = write_cover_workbook_clean(meta, invest_df_all, assets_amt, supplies_amt, unknown_amt)
+        st.download_button(
+            "📥 갑지(요약) 엑셀 다운로드(요약정보 포함)",
+            data=cover_bytes,
+            file_name=f"{store_name}_갑지요약_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+
+    st.success("완료: 다운로드 버튼으로 엑셀 파일(투자리스트/갑지)을 생성할 수 있습니다.")
+
+
+# =========================
+# 14) 실행 순서: 비밀번호 → 본문
+# =========================
+check_password()
+main()
